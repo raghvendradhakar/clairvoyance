@@ -514,7 +514,16 @@ class Agent:
             await close_websocket_safely(self.ws, code=1000, reason="No start event")
             return False
 
-        self.call_sid = call_data.get("call_id")
+        start_call_id = call_data.get("call_id")
+        if start_call_id != self.ws.query_params.get("call_uuid"):
+            logger.warning(
+                f"telephony_auth template_id={self.ws.query_params.get('template_id', '')} "
+                f"call_uuid={start_call_id} result=rejected reason=call_mismatch"
+            )
+            await close_websocket_safely(self.ws, code=1008, reason="Call mismatch")
+            return False
+
+        self.call_sid = start_call_id
         self.stream_sid = call_data.get("stream_id")
         # A Vobiz stream opens with a Plivo-shaped start event, so pipecat
         # reports "plivo"; the websocket path (self.provider) is the truth.

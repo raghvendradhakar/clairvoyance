@@ -2,8 +2,8 @@
 Telephony provider callback handlers.
 
 Handlers:
-- handle_callback_details_get()  - GET callback for call details (Exotel)
-- handle_callback_details_post() - POST callback for call details (Twilio/Plivo)
+- handle_callback_details_get()  - GET callback for call details (Exotel: refused)
+- handle_callback_details_post() - POST callback for call details (Twilio/Plivo/Vobiz)
 - handle_call_transfer()         - Unified transfer callback
 - handle_callback_status()       - POST callback for call status updates
 - handle_twilio_twiml_fallback() - Fallback TwiML when Smart Router is down
@@ -25,12 +25,13 @@ from app.ai.voice.agents.breeze_buddy.managers.calls import (
 from app.ai.voice.agents.breeze_buddy.services.agent_router.client import (
     safe_release_pod,
 )
-from app.ai.voice.agents.breeze_buddy.services.telephony.exotel.exotel import (
-    exotel_dial_text,
-)
 from app.ai.voice.agents.breeze_buddy.services.telephony.plivo.plivo import (
     handle_mpc_transfer_webhook,
     plivo_dial_xml,
+)
+from app.ai.voice.agents.breeze_buddy.services.telephony.security import (
+    WEBHOOK_VALIDATORS,
+    reject_twilio_webhook,
 )
 from app.ai.voice.agents.breeze_buddy.utils.hold_transfer import (
     publish_hold_transfer_result,
@@ -75,52 +76,19 @@ def _vobiz_call_status(form: FormData) -> Optional[str]:
 async def handle_callback_details_get(
     request: Request, provider: str, background_tasks: BackgroundTasks
 ) -> Response:
-    """
-    Handle GET callback for call details (typically from Exotel).
-
-    This endpoint receives call recording URLs via query parameters.
-    The recording URL is extracted and processed in the background.
-
-    Args:
-        request: FastAPI Request object with query parameters
-        provider: Telephony provider name (e.g., "exotel")
-        background_tasks: FastAPI BackgroundTasks for async processing
-
-    Returns:
-        200 OK response
-
-    Raises:
-        HTTPException: 404 if provider is not supported
-    """
-    query_params = dict(request.query_params)
-    # Field names only: the values carry caller phone numbers.
-    logger.info(
-        f"Received call-details from {provider} with fields: {sorted(query_params)}"
-    )
-
-    if provider.lower() != "exotel":
-        raise HTTPException(
-            status_code=404, detail="Feature not supported for this service provider"
-        )
-
-    call_sid = query_params.get("CallSid")
-    provider_recording_url = query_params.get("Stream[RecordingUrl]")
-
-    if provider_recording_url and call_sid:
-        logger.info(
-            f"Extracted recording_url: {provider_recording_url} and call_sid: {call_sid}"
-        )
-        background_tasks.add_task(
-            update_call_recording, call_sid, provider_recording_url, provider.lower()
-        )
-
-    return Response(status_code=200)
+    """Exotel's GET call-details callback. Exotel is not in use, so it is refused."""
+    raise HTTPException(status_code=404, detail="Unsupported telephony provider")
 
 
 async def handle_call_transfer(
     request: Request, provider: str, action: str
 ) -> Response:
     """Unified transfer callback — dispatches by provider + action."""
+    validate = WEBHOOK_VALIDATORS.get(provider.lower())
+    if validate is None:
+        raise HTTPException(status_code=404, detail="Unsupported telephony provider")
+    await validate(request)
+
     provider_lower = provider.lower()
 
     if action == "dial-up":
@@ -153,8 +121,7 @@ async def _handle_mpc_transfer_status(request: Request) -> Response:
 async def _handle_transfer_dial_up(request: Request, provider: str) -> Response:
     """Return dial-target info so the provider can bridge the transfer.
 
-    Exotel  → plain-text agent phone number.
-    Plivo   → <Dial><Number> XML that bridges agent → customer.
+    Plivo → <Dial><Number> XML that bridges agent → customer.
     """
     params = {**dict(request.query_params), **dict(await request.form())}
 
@@ -186,8 +153,7 @@ async def _handle_transfer_dial_up(request: Request, provider: str) -> Response:
         # path uses the mpc-transfer callback instead, not this one.)
         return await plivo_dial_xml(transfer_data, call_sid, params)
 
-    # Exotel — return agent phone number as plain text
-    return await exotel_dial_text(transfer_data)
+    raise HTTPException(status_code=404, detail="Unsupported telephony provider")
 
 
 async def handle_callback_details_post(
@@ -210,15 +176,16 @@ async def handle_callback_details_post(
     Raises:
         HTTPException: 404 if provider is not supported
     """
+    validate = WEBHOOK_VALIDATORS.get(provider.lower())
+    if validate is None:
+        raise HTTPException(status_code=404, detail="Unsupported telephony provider")
+    await validate(request)
+
     form = await request.form()
     # Field names only: the values carry caller phone numbers.
     logger.info(f"Received callback from {provider} with fields: {sorted(form.keys())}")
 
     provider_lower = provider.lower()
-    if provider_lower not in ["twilio", "plivo", "vobiz"]:
-        raise HTTPException(
-            status_code=404, detail="Feature not supported for this service provider"
-        )
 
     # Extract call_sid and recording_url based on provider
     call_sid = None
@@ -296,7 +263,7 @@ async def handle_callback_status(request: Request, provider: str) -> Response:
     Handle POST callback for call status updates.
 
     This endpoint receives call status updates from telephony providers
-    (Twilio, Exotel, Plivo, Vobiz). When a call fails (no-answer, failed, busy),
+    (Twilio, Plivo, Vobiz). When a call fails (no-answer, failed, busy),
     it triggers retry logic.
 
     Also serves as a backup release mechanism — when a call ends, it notifies
@@ -305,18 +272,21 @@ async def handle_callback_status(request: Request, provider: str) -> Response:
 
     Supported providers:
     - Twilio: Uses "CallStatus" field
-    - Exotel: Uses "Status" field
     - Plivo: Uses "CallStatus" field, "CallUUID" for call ID
     - Vobiz: "CallStatus" (+ HangupCauseCode fallback), "CallUUID" for call ID
 
     Args:
         request: FastAPI Request object with form data
-        provider: Telephony provider name (e.g., "twilio", "exotel", "plivo",
-            "vobiz")
+        provider: Telephony provider name (e.g., "twilio", "plivo", "vobiz")
 
     Returns:
         200 OK response
     """
+    validate = WEBHOOK_VALIDATORS.get(provider.lower())
+    if validate is None:
+        raise HTTPException(status_code=404, detail="Unsupported telephony provider")
+    await validate(request)
+
     form = await request.form()
     # Field names only: the values carry caller phone numbers.
     logger.info(f"Received callback from {provider} with fields: {sorted(form.keys())}")
@@ -326,8 +296,6 @@ async def handle_callback_status(request: Request, provider: str) -> Response:
 
     if provider.lower() == "twilio":
         call_status = form.get("CallStatus")
-    elif provider.lower() == "exotel":
-        call_status = form.get("Status")
     elif provider.lower() == "plivo":
         call_sid = form.get("CallUUID")
         call_status = form.get("CallStatus")
@@ -457,6 +425,8 @@ async def handle_twilio_twiml_fallback(request: Request) -> HTMLResponse:
     Returns:
         TwiML XML with <Connect><Stream> pointing to static WebSocket URL
     """
+    await reject_twilio_webhook(request)
+
     form = await request.form()
     call_sid = form.get("CallSid", "unknown")
     error_code = form.get("ErrorCode", "")

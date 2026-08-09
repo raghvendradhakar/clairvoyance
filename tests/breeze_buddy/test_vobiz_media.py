@@ -519,7 +519,7 @@ class FakeProviderSocket:
 
     def __init__(self, opening: List[Dict[str, Any]]) -> None:
         self._opening = [json.dumps(m) for m in opening]
-        self.query_params: Dict[str, str] = {}
+        self.query_params: Dict[str, str] = {"call_uuid": CALL_ID}
 
     async def accept(self) -> None:
         return None
@@ -653,6 +653,38 @@ class SilentProviderSocket(ClosedProviderSocket):
     async def iter_text(self):
         await asyncio.Event().wait()
         yield ""
+
+
+class WrongCallSocket(ClosedProviderSocket):
+    """A stream whose start event names another call than the signed URL."""
+
+    client_state = WebSocketState.CONNECTED
+
+    def __init__(self, start: Dict[str, Any]) -> None:
+        super().__init__()
+        self._opening = [json.dumps(m) for m in (start, VOBIZ_MEDIA)]
+        self.query_params = {"call_uuid": "another-call"}
+
+
+NO_STREAM_ID_START = {**VOBIZ_START, "start": {**VOBIZ_START["start"], "streamId": ""}}
+
+
+@pytest.mark.parametrize(
+    "start", [VOBIZ_START, NO_STREAM_ID_START], ids=["full", "no-stream-id"]
+)
+async def test_a_stream_for_another_call_is_refused(logs, start):
+    ws = WrongCallSocket(start)
+    agent = agent_mod.Agent(
+        transport_type=CallProvider.VOBIZ,
+        ws=cast(WebSocket, ws),
+        provider=CallProvider.VOBIZ,
+    )
+
+    assert await agent._setup_telephony_transport() is False
+
+    assert ws.close_code == 1008
+    assert agent.call_sid is None
+    assert any("reason=call_mismatch" in m for m in messages(logs, "WARNING"))
 
 
 @pytest.mark.parametrize(

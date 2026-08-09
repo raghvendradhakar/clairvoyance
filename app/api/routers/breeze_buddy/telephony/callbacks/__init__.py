@@ -10,7 +10,7 @@ Endpoints:
                                                                (Twilio/Plivo/Vobiz)
 - POST   /{provider}/callback/status                         - Receive call status updates
 - POST   /twilio/callback/twiml-fallback - Fallback TwiML when Smart Router is down
-- *      /{provider}/callback/transfer/{action}              - Transfer callbacks (GET/POST)
+- *    /{provider}/callback/transfer/{action}              - Transfer callbacks (GET/POST)
     - dial-up           : Fetch dial-target info (Exotel GET, Plivo POST — legacy)
     - mpc-transfer      : MPC participant state changes (Plivo POST)
     - conference-end    : Conference ended — resource cleanup (Twilio/Plivo POST)
@@ -163,7 +163,6 @@ async def transfer_callback(request: Request, provider: str, action: str):
     by ``handle_call_transfer`` based on ``{provider}`` + ``{action}``.
 
     Supported (provider, action) combinations:
-        - (exotel, dial-up)           — Fetch agent phone number to dial (GET)
         - (plivo, dial-up)            — Dial-back XML: agent → customer bridge (POST)
     """
     return await handle_call_transfer(request, provider, action)

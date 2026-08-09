@@ -3,9 +3,9 @@ Call resolution and unified provider answer handler.
 
 This module provides:
 1. resolve_call_templates() - shared logic for resolving templates for both
-   inbound and outbound calls, used by both Exotel and Plivo handlers.
-2. handle_provider_answer() - unified handler for answering calls from any provider
-   (Exotel returns JSON, Plivo / Vobiz return XML).
+   inbound and outbound calls.
+2. handle_provider_answer() - unified handler for answering Plivo and Vobiz
+   calls with XML.
 
 Flow:
 
@@ -57,10 +57,12 @@ from app.ai.voice.agents.breeze_buddy.services.inbound_policy import (
     CAPACITY_REJECTED_OUTCOME,
     check_inbound_policy,
     log_blocked_call,
-    set_block_redirect,
 )
 from app.ai.voice.agents.breeze_buddy.services.telephony.plivo.recording import (
     plivo_record_xml,
+)
+from app.ai.voice.agents.breeze_buddy.services.telephony.security import (
+    stream_signature,
 )
 from app.ai.voice.agents.breeze_buddy.services.telephony.vobiz.recording import (
     vobiz_record_xml,
@@ -107,7 +109,7 @@ async def resolve_call_templates(
     call_sid: str, from_number: str, to_number: str
 ) -> Dict[str, Any]:
     """
-    Shared call resolution logic used by both Exotel and Plivo handlers.
+    Shared call resolution logic used by the Plivo and Vobiz handlers.
 
     1. Check if lead exists for call_sid (outbound detection)
     2. If outbound: look up template from lead
@@ -275,6 +277,8 @@ def _build_websocket_url(
     to_number: str = "",
     ivr_mode: bool = False,
     pod_ws_url: str = "",
+    *,
+    call_uuid: str,
 ) -> str:
     """
     Build WebSocket URL with query params for any provider.
@@ -309,6 +313,17 @@ def _build_websocket_url(
 
     if ivr_mode:
         url += "&ivr_mode=true"
+
+    url += f"&call_uuid={quote(call_uuid, safe='')}"
+    signature = stream_signature(
+        provider,
+        template_id,
+        from_number,
+        to_number,
+        "true" if ivr_mode else "",
+        call_uuid,
+    )
+    url += f"&signature={signature}"
 
     return url
 
@@ -372,31 +387,17 @@ async def _build_stream_xml(ws_url: str, call_id: str, provider: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _extract_call_params(params: dict, provider: str) -> tuple[str | None, str, str]:
+def _extract_call_params(params: dict) -> tuple[str | None, str, str]:
     """Extract normalised (call_id, from_number, to_number) from request params."""
-    if provider == "exotel":
-        call_id = str(params.get("CallSid", "")) or None
-        from_number = str(params.get("From") or params.get("CallFrom", "unknown"))
-        to_number = str(
-            params.get("To") or params.get("CallTo") or params.get("DialWhomNumber", "")
-        )
-    else:
-        # Plivo (and future providers)
-        call_id = str(params.get("CallUUID", "")) or None
-        from_number = str(params.get("From", "unknown"))
-        to_number = str(params.get("To", ""))
+    call_id = str(params.get("CallUUID", "")) or None
+    from_number = str(params.get("From", "unknown"))
+    to_number = str(params.get("To", ""))
 
     return call_id, from_number, to_number
 
 
 def _error_response(provider: str, message: str, status_code: int) -> Response:
     """Return an error response in the provider's expected format."""
-    if provider == "exotel":
-        return Response(
-            content=json.dumps({"error": message}),
-            media_type="application/json",
-            status_code=status_code,
-        )
     # Plivo / Vobiz expect XML - escape message for XML safety
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -404,14 +405,6 @@ def _error_response(provider: str, message: str, status_code: int) -> Response:
     <Hangup/>
 </Response>"""
     return HTMLResponse(content=xml, media_type="application/xml")
-
-
-def _build_json_response(ws_url: str) -> Response:
-    """Build Exotel JSON response."""
-    return Response(
-        content=json.dumps({"url": ws_url}),
-        media_type="application/json",
-    )
 
 
 async def _build_xml_response(ws_url: str, call_id: str, provider: str) -> HTMLResponse:
@@ -428,9 +421,6 @@ def _build_block_response(
     caller_id: str | None = None,
 ) -> Response:
     """Build a blocking response for Plivo/Vobiz/Twilio: reject with TTS or redirect.
-
-    Note: Exotel is handled upstream via Redis + WS disconnect flow and should
-    never reach this function.
 
     The reject branch answers the call and then hangs up, which is billable.
     The cheaper ``<PreAnswer><Speak/></PreAnswer><Hangup reason="busy"/>`` is
@@ -578,8 +568,6 @@ async def _build_provider_response(
 
     # Helper to build response based on provider
     async def make_response(ws_url: str) -> Response:
-        if provider == "exotel":
-            return _build_json_response(ws_url)
         return await _build_xml_response(ws_url, call_id, provider)
 
     # ── Pod allocation (1-pod-1-call isolation) ──────────────────────────
@@ -619,8 +607,11 @@ async def _build_provider_response(
             from_number,
             to_number,
             pod_ws_url=pod_ws_url,
+            call_uuid=call_id,
         )
-        logger.info(f"[{tag}] Outbound call - ws_url: {ws_url}")
+        logger.info(
+            f"[{tag}] Outbound call - ws_url: {ws_url.partition('&signature=')[0]}"
+        )
         return await make_response(ws_url)
 
     template_list = result["template_list"]
@@ -634,6 +625,7 @@ async def _build_provider_response(
             from_number,
             to_number,
             pod_ws_url=pod_ws_url,
+            call_uuid=call_id,
         )
         logger.info(f"[{tag}] Single template ({templates[0].name})")
         return await make_response(ws_url)
@@ -680,6 +672,7 @@ async def _build_provider_response(
         to_number,
         ivr_mode=True,
         pod_ws_url=pod_ws_url,
+        call_uuid=call_id,
     )
     return await make_response(ws_url)
 
@@ -691,15 +684,14 @@ async def _build_provider_response(
 
 async def handle_provider_answer(request: Request, provider: str) -> Response:
     """
-    Unified answer handler for all telephony providers (Exotel, Plivo, Vobiz).
+    Unified answer handler for Plivo and Vobiz.
 
     Thin timing wrapper: ``answer_total`` is the number the telephony provider
-    actually experiences, i.e. how long it waited for our XML/JSON. Plivo's
+    actually experiences, i.e. how long it waited for our XML. Plivo's
     answer-URL timeout is what turns a slow answer into a retry, and a retry
     into a duplicate lead — so this is the headline metric.
 
     Returns:
-        - Exotel: JSON ``{"url": "wss://..."}``
         - Plivo / Vobiz: XML ``<Stream>``
     """
     with timed_phase("answer_total", provider=provider):
@@ -721,41 +713,10 @@ async def _refuse_inbound_call(
 ) -> Response:
     """Turn a refused inbound call into a provider response.
 
-    One place for every refusal — policy blocks and capacity rejections alike
-    — so the three providers are handled identically whatever the reason.
+    One place for every refusal, policy blocks and capacity rejections alike,
+    so the providers are handled the same whatever the reason.
     """
-    is_redirect = block_action == InboundBlockAction.REDIRECT and block_redirect
-
-    if provider == "exotel":
-        # Exotel only accepts {"url": "wss://..."} at answer-time. For both
-        # REDIRECT and REJECT: accept the call, store block info in Redis. The
-        # WS agent plays the message then closes. For REDIRECT, Exotel applet →
-        # /dial-up → redirect. For REJECT, /dial-up returns 404 → call ends.
-        await set_block_redirect(
-            call_sid=call_id,
-            redirect_number=block_redirect or "",
-            message=block_message,
-            reseller_id=reseller_id,
-            merchant_id=merchant_id,
-        )
-        ws_url = _build_websocket_url(
-            provider,
-            str(templates[0].id) if templates else "block",
-            from_number,
-            to_number,
-        )
-        action_label = (
-            f"redirect to {block_redirect}"
-            if is_redirect
-            else "reject (play message then hang up)"
-        )
-        logger.info(
-            f"[{tag}] Exotel block: accepting call {call_id}, "
-            f"{action_label} via WS disconnect"
-        )
-        return _build_json_response(ws_url)
-
-    elif provider in ("plivo", "vobiz"):
+    if provider in ("plivo", "vobiz"):
         # Plivo / Vobiz handle both REDIRECT (Dial XML) and REJECT (Hangup XML)
         return _build_block_response(
             provider,
@@ -873,10 +834,9 @@ async def _gate_inbound_channel(
 
 async def _handle_provider_answer(request: Request, provider: str) -> Response:
     """
-    Unified answer handler for all telephony providers (Exotel, Plivo, Vobiz).
+    Unified answer handler for Plivo and Vobiz.
 
     Returns:
-        - Exotel: JSON ``{"url": "wss://..."}``
         - Plivo / Vobiz: XML ``<Stream>``
     """
     tag = f"Answer:{provider}"
@@ -887,7 +847,7 @@ async def _handle_provider_answer(request: Request, provider: str) -> Response:
     else:
         params = dict(await request.form())
 
-    call_id, from_number, to_number = _extract_call_params(params, provider)
+    call_id, from_number, to_number = _extract_call_params(params)
 
     # Stamp the call identity into the contextvar log scope. Everything
     # downstream of this line — resolve_call_templates, the policy loop,
@@ -918,11 +878,7 @@ async def _handle_provider_answer(request: Request, provider: str) -> Response:
 
     if "error" in result:
         logger.error(f"[{tag}] {result['error']}")
-        error_msg = (
-            result["error"]
-            if provider == "exotel"
-            else "Sorry, this number is not configured to receive calls. Goodbye."
-        )
+        error_msg = "Sorry, this number is not configured to receive calls. Goodbye."
         return _error_response(provider, error_msg, result.get("error_status", 500))
 
     # ── Inbound policy enforcement ────────────────────────────────────────
