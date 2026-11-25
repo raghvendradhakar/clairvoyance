@@ -33,6 +33,12 @@ DEFAULT_LEVEL = 0.5
 GATE_DBFS = -55.0
 GATE_HOLD_HOPS = 20  # 200 ms
 _SCALE = 32768.0
+# A phone call reaches the filter at twice the model's rate: the carrier sends
+# 8 kHz and pipecat's serializer resamples it to the pipeline's 16 kHz, so the
+# upper half of the band is empty. _TwoToOne takes the stream down to the model's
+# rate and back with one linear-phase low-pass (flat to 3.4 kHz, 60 dB down from
+# 4.6 kHz), which keeps every sample count and the delay exact.
+_BRIDGE_TAPS = 49
 
 
 # Inference runs off the event loop (the engine runs without the GIL), so one
@@ -117,6 +123,40 @@ class StreamEnhancer:
         return done
 
 
+class _TwoToOne:
+    """Halves a stream's rate for the model and doubles it back. Not thread-safe."""
+
+    delay = _BRIDGE_TAPS - 1  # samples at the call's rate, down and up together
+
+    def __init__(self) -> None:
+        k = np.arange(_BRIDGE_TAPS) - (_BRIDGE_TAPS - 1) / 2
+        h = 0.5 * np.sinc(0.5 * k) * np.kaiser(_BRIDGE_TAPS, 5.65)
+        self._h = (h / h.sum()).astype(np.float32)
+        self._down_tail = np.zeros(_BRIDGE_TAPS - 1, dtype=np.float32)
+        self._up_tail = np.zeros(_BRIDGE_TAPS - 1, dtype=np.float32)
+        self._odd = 0  # 1 when the next input sample is an odd one of the stream
+
+    def _low_pass(self, tail: np.ndarray, x: np.ndarray) -> tuple:
+        padded = np.concatenate([tail, x])
+        return np.convolve(padded, self._h, "valid"), padded[-(_BRIDGE_TAPS - 1) :]
+
+    def down(self, x: np.ndarray) -> np.ndarray:
+        if not x.size:
+            return x
+        y, self._down_tail = self._low_pass(self._down_tail, x)
+        out = y[self._odd :: 2]
+        self._odd = (self._odd + x.size) % 2
+        return out
+
+    def up(self, y: np.ndarray) -> np.ndarray:
+        if not y.size:
+            return y
+        spread = np.zeros(2 * y.size, dtype=np.float32)
+        spread[::2] = 2.0 * y
+        out, self._up_tail = self._low_pass(self._up_tail, spread)
+        return out
+
+
 class NoizzenFilter(BaseAudioFilter):
     """Real-time noise suppression for one call's incoming audio."""
 
@@ -133,6 +173,7 @@ class NoizzenFilter(BaseAudioFilter):
         self._model_path = str(model_path)
         self._mix = DEFAULT_LEVEL if enhancement_level is None else enhancement_level
         self._enhancer: Optional[StreamEnhancer] = None
+        self._bridge: Optional[_TwoToOne] = None  # a call at twice the model's rate
         self._stats: Optional[StreamEnhancer] = None  # kept for the summary at stop()
         self._off: Optional[str] = None  # why filtering stopped mid-call, if it did
         self._lock = threading.Lock()  # one process() at a time, even after a cancel
@@ -152,10 +193,15 @@ class NoizzenFilter(BaseAudioFilter):
             model = await asyncio.to_thread(
                 load_model, self._model_name, self._model_path
             )
+            spec = model.spec
             self._rate = sample_rate
-            self._delay = model.spec.delay_hops * model.spec.hop
+            self._delay = spec.delay_hops * spec.hop
+            self._bridge = None
+            if sample_rate == 2 * spec.sample_rate:
+                self._bridge = _TwoToOne()
+                self._delay = 2 * self._delay + self._bridge.delay
             self._enhancer = self._stats = StreamEnhancer(
-                model, sample_rate, mix=self._mix
+                model, spec.sample_rate if self._bridge else sample_rate, mix=self._mix
             )
         except Exception as e:
             self._enhancer = None
@@ -182,8 +228,12 @@ class NoizzenFilter(BaseAudioFilter):
         self, enhancer: StreamEnhancer, x: np.ndarray
     ) -> tuple[np.ndarray, float]:
         """Enhance on the worker; also return when the work finished."""
+        bridge = self._bridge
         with self._lock:
-            y = enhancer.process(x)
+            if bridge is None:
+                y = enhancer.process(x)
+            else:
+                y = bridge.up(enhancer.process(bridge.down(x)))
         return y, time.perf_counter()
 
     def _forget_carried(self) -> None:

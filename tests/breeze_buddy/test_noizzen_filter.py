@@ -333,6 +333,93 @@ async def test_switching_off_hands_back_the_audio_the_filter_held(
         assert np.abs(y[d + CHUNK :] - x[CHUNK:]).max() <= 1
 
 
+# --- A phone call: pipecat hands the filter 16 kHz, the model runs at 8 kHz ---
+
+
+async def _call_at_16k(f: NoizzenFilter, x: np.ndarray) -> np.ndarray:
+    pcm, step = _pcm(x), 640  # 20 ms at 16 kHz
+    out = [await f.filter(pcm[i : i + step]) for i in range(0, len(pcm), step)]
+    return _samples(b"".join(out))
+
+
+async def test_a_phone_call_runs_the_model_at_its_own_rate(fake_load):
+    """16 kHz in (the carrier's 8 kHz, resampled by pipecat's serializer): the
+    8 kHz model takes one step per 10 ms, and the caller comes back whole, at
+    16 kHz, the look-ahead plus the two conversions later."""
+    f = _filter(enhancement_level=1.0)
+    await f.start(16000)
+    enhancer = f._enhancer
+    assert enhancer is not None
+    x = _speechlike(2.0, 16000)
+    y = (await _call_at_16k(f, x)) / 32767
+    assert _steps(enhancer) == pytest.approx(200, abs=2)  # 100 a second, not 200
+    assert f._delay == 2 * 320 + 48  # 40 ms of look-ahead + 3 ms of conversion
+    n = y.size - f._delay
+    err = np.abs(y[f._delay + 2048 :] - x[2048:n]).max()
+    assert err < 0.02 * np.abs(x).max()
+
+
+@pytest.mark.parametrize("cause", ["error", "lag"])
+async def test_switching_off_a_phone_call_hands_back_what_was_held(
+    fake_load, monkeypatch, cause
+):
+    f = _filter()
+    await f.start(16000)
+
+    def boom(enhancer, x):
+        raise RuntimeError("engine exploded")
+
+    pcm, step, out = _pcm(_speechlike(1.0, 16000)), 640, []
+    for n, i in enumerate(range(0, len(pcm), step)):
+        if n == 20:
+            if cause == "error":
+                monkeypatch.setattr(f, "_process", boom)
+            else:
+                monkeypatch.setattr(filter_module, "LAG_BUDGET_S", -1.0)
+        out.append(await f.filter(pcm[i : i + step]))
+    assert f._enhancer is None and f._off is not None
+    # every input sample exactly once, after the delay
+    assert _samples(b"".join(out)).size == _samples(pcm).size + f._delay
+
+
+async def test_the_serializer_and_the_filter_agree_on_a_phone_calls_rate(fake_load):
+    """The serializer resamples the carrier's 8 kHz to the pipeline's input rate,
+    and the transport starts the filter at its own audio_in_sample_rate, or at the
+    pipeline's when that is unset. Unset on every telephony transport, so the two
+    agree and the model steps 100 times a second."""
+    import base64
+    import json
+
+    from pipecat.frames.frames import InputAudioRawFrame, StartFrame
+    from pipecat.pipeline.task import PipelineParams
+    from pipecat.serializers.plivo import PlivoFrameSerializer
+
+    from app.ai.voice.agents.breeze_buddy.agent.transport import get_transport_params
+
+    pipeline_rate = PipelineParams().audio_in_sample_rate
+    params = get_transport_params()
+    for name in ("twilio", "exotel", "telnyx", "plivo", "vobiz"):
+        assert params[name]().audio_in_sample_rate is None, name
+
+    serializer = PlivoFrameSerializer(
+        stream_id="s", call_id="c", auth_id="a", auth_token="t"
+    )
+    await serializer.setup(StartFrame(audio_in_sample_rate=pipeline_rate))
+    f = _filter()
+    await f.start(params["vobiz"]().audio_in_sample_rate or pipeline_rate)
+    enhancer = f._enhancer
+    assert enhancer is not None
+    packet = base64.b64encode(bytes([0x7F, 0xFF] * 80)).decode()  # 20 ms, mu-law
+    message = json.dumps({"event": "media", "media": {"payload": packet}})
+    for _ in range(100):  # 2 s of caller audio
+        frame = await serializer.deserialize(message)
+        if isinstance(frame, InputAudioRawFrame):
+            assert frame.sample_rate == f._rate
+            await f.filter(frame.audio)
+    # 100 a second, less the resampler's warm-up; the old mismatch gave ~380
+    assert 180 <= enhancer.hops <= 200
+
+
 async def test_the_held_audio_stays_small_on_a_long_call(fake_load):
     f = _filter()
     await f.start(8000)

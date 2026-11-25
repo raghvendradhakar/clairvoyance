@@ -67,6 +67,10 @@ def get_transport_params(
         template, sample_rate=TELEPHONY_SAMPLE_RATE
     )
 
+    # No audio_in_sample_rate on the telephony transports: pipecat's serializers
+    # resample the carrier's 8 kHz to the pipeline's input rate, and the input
+    # filter must be started at that rate (the transport's own setting only
+    # relabels it for the filter).
     return {
         "daily": lambda: DailyParams(
             audio_in_enabled=True,
@@ -86,7 +90,6 @@ def get_transport_params(
         "twilio": lambda: FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_mixer=telephony_mixer,
             audio_in_filter=create_audio_input_filter(
@@ -96,7 +99,6 @@ def get_transport_params(
         "exotel": lambda: FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_mixer=telephony_mixer,
             audio_in_filter=create_audio_input_filter(
@@ -106,7 +108,6 @@ def get_transport_params(
         "telnyx": lambda: FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_mixer=telephony_mixer,
             audio_in_filter=create_audio_input_filter(
@@ -116,7 +117,6 @@ def get_transport_params(
         "plivo": lambda: FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_mixer=telephony_mixer,
             audio_in_filter=create_audio_input_filter(
@@ -126,7 +126,6 @@ def get_transport_params(
         "vobiz": lambda: FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            audio_in_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_sample_rate=TELEPHONY_SAMPLE_RATE,
             audio_out_mixer=telephony_mixer,
             audio_in_filter=create_audio_input_filter(

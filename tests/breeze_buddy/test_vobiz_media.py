@@ -415,7 +415,8 @@ def pipecat_builder(monkeypatch):
 
 
 def test_vobiz_transport_params_are_the_plivo_telephony_params():
-    """Both legs of a Vobiz stream are 8 kHz, like Plivo's."""
+    """A Vobiz stream goes out at 8 kHz, like Plivo's; its input rate is the
+    pipeline's (the serializer resamples to it), so neither transport sets one."""
     factories = transport_mod.get_transport_params()
     vobiz, plivo = factories["vobiz"](), factories["plivo"]()
     for field in (
@@ -425,7 +426,8 @@ def test_vobiz_transport_params_are_the_plivo_telephony_params():
         "audio_out_sample_rate",
     ):
         assert getattr(vobiz, field) == getattr(plivo, field), field
-    assert vobiz.audio_in_sample_rate == vobiz.audio_out_sample_rate == 8000
+    assert vobiz.audio_out_sample_rate == 8000
+    assert vobiz.audio_in_sample_rate is None
 
 
 async def test_vobiz_transport_hangs_up_through_vobiz_with_the_vobiz_keys(
