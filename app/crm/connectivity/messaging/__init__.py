@@ -6,8 +6,9 @@ Importers name the file they mean:
 
     shared/         what every message passes, however it goes out — the
                     gate before it leaves, and its receipts after
-    outbound/       we start it — an approved template, queued and sent by
-                    the dispatcher, one message per send
+    outbound/       queued and sent by the dispatcher, one message per send —
+                    an approved template, or a text row (free text inside
+                    the customer's window)
 
 The send door itself (``connectivity/send.py``) stays at the module root:
 CI rule 11 pins it as the one path to the providers. The manifest's

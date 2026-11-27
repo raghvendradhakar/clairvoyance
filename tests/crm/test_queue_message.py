@@ -71,7 +71,42 @@ def test_insert_is_a_queued_row_absorbed_by_the_dedupe_unique() -> None:
     )
     assert "ON CONFLICT (merchant_id, dedupe_key) DO NOTHING" in sql
     assert "status" not in sql  # the column default: queued, no verdict
-    assert values[-1] == "run-1:ask" and values[8] == '{"name": "Priya"}'
+    assert values[9] == "run-1:ask" and values[8] == '{"name": "Priya"}'
+    # No number named: the route takes the primary when it sends.
+    assert values[10] is None
+
+
+def test_a_send_names_the_number_it_leaves_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A producer may name the number a row leaves from (Buddy's and the
+    Inbox's rows name the chat's); the row carries it, so the dispatcher's
+    route sends from it or not at all."""
+    seen: List[Any] = []
+
+    async def fake_insert(*args: Any) -> Optional[str]:
+        seen.append(args[-1])
+        return "msg-1"
+
+    monkeypatch.setattr(queue.message_accessor, "insert_message", fake_insert)
+    number = "5f0c2a8e-3b1d-4c7e-9a6f-2d8e4b1c0a93"
+    asyncio.run(queue.queue_message(**_proposal(), binding_id=number))
+    asyncio.run(queue.queue_message(**_proposal()))
+    assert seen == [number, None]
+    sql, values = insert_message_query(
+        "m1",
+        "c1",
+        "whatsapp",
+        "+919845012345",
+        "workflow",
+        "run-1",
+        "utility.order",
+        "cod_confirm",
+        {},
+        "run-1:ask",
+        number,
+    )
+    assert "binding_id" in sql and values[10] == number
 
 
 def test_queue_message_returns_id_then_none_on_retry(

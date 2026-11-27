@@ -36,6 +36,7 @@ async def insert_message(
     template_id: Optional[str],
     variables: Dict[str, Any],
     dedupe_key: str,
+    binding_id: Optional[str] = None,
 ) -> Optional[str]:
     """None = the dedupe unique absorbed it (a row already names this send)."""
     query, values = insert_message_query(
@@ -49,15 +50,18 @@ async def insert_message(
         template_id,
         variables,
         dedupe_key,
+        binding_id,
     )
     async with crm_connection() as conn:
         row = await conn.fetchrow(query, *values)
     return str(row["id"]) if row else None
 
 
-async def claim_queued_messages(batch_size: int) -> List[QueuedMessage]:
+async def claim_queued_messages(
+    batch_size: int, text_row_hold_seconds: int
+) -> List[QueuedMessage]:
     """Take up to ``batch_size`` due rows for this worker; the claim spends an attempt."""
-    query, values = claim_queued_messages_query(batch_size)
+    query, values = claim_queued_messages_query(batch_size, text_row_hold_seconds)
     async with crm_connection() as conn:
         rows = await conn.fetch(query, *values)
     return [decode_queued_message(row) for row in rows]

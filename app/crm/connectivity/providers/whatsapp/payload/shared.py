@@ -4,6 +4,8 @@ recipient in Meta's form."""
 import re
 from typing import Optional
 
+from app.crm.shared.normalize import is_business_scoped_id
+
 _NON_DIGITS = re.compile(r"\D")
 
 
@@ -12,8 +14,11 @@ def to_meta_recipient(address: str) -> Optional[str]:
 
     Stripping happens HERE and the stripped form is never persisted: one
     representation in the database, whatever each provider prefers at its
-    own edge.
+    own edge. A business-scoped id is refused: stripped to its digits it
+    would name a phone, a stranger's.
     """
+    if is_business_scoped_id(address):
+        return None
     digits = _NON_DIGITS.sub("", address or "")
     # Deliberate parity with shared/normalize.py's ^\+[1-9][0-9]{6,14}$ (and
     # the platform_identity CHECK), so a number this system was willing to

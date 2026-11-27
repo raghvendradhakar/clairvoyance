@@ -14,7 +14,10 @@ What is here, and why each thing is on the surface:
   for the shared drain-loop scaffold (design/worker-runtime.md). The
   dispatcher sends, and only sends: no other work rides its loop.
 - ``queue_message`` — how a producer (the walker's send node first) proposes
-  a send: one queued row, no verdict.
+  a send: one queued row, no verdict. A template, or a text row: no
+  template, the words in ``variables["text"]``, sent by the dispatcher as
+  free text. Buddy's replies and the Inbox's both go this way, so nothing
+  but the dispatcher calls a provider.
 - ``send_behind`` — the reply join, in one indexed read: whose send a
   provider's id names (T16 col 7/8 by col 14's partial UNIQUE). A reply
   carries the provider's id for the message it answers, so a producer

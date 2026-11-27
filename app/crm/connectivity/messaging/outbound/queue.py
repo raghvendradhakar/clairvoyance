@@ -5,6 +5,11 @@ Senders write a manifest row with status='queued' and NO verdict
 (B5, not built) and send(). This file decides what a proposed send must
 carry; the mechanics are in db/.
 
+A row is a template, or a text row: no template, its words in
+``variables["text"]``, sent by the dispatcher as free text inside the
+customer's window. Every reply goes this way — Buddy's and a teammate's —
+so one sender, one gate and one retry ladder serve them all.
+
 Two code dictionaries live here because canon T16 dropped their CHECKs
 (the 027 scar: vocabulary in code, never in DDL) and named the first
 producer as the owner of the validating dictionary.
@@ -12,10 +17,18 @@ producer as the owner of the validating dictionary.
 
 from typing import Any, Dict, Optional
 
-from app.crm.connectivity.channels.utils import get_gate_handle_kind
+from app.crm.connectivity.channels.utils import (
+    get_conversation_channel_limits,
+    get_gate_handle_kind,
+)
 from app.crm.connectivity.db.accessors import message as message_accessor
-from app.crm.connectivity.schemas.message.shared import SendBehind
-from app.crm.shared.normalize import normalize_email, normalize_phone
+from app.crm.connectivity.schemas.message.shared import TEXT_VARIABLE, SendBehind
+from app.crm.connectivity.vocabulary.reasons import REASON_CHANNEL_CANNOT_SEND_REPLIES
+from app.crm.shared.normalize import (
+    is_business_scoped_id,
+    normalize_email,
+    normalize_phone,
+)
 
 # T16 col 7. What caused the send; every funnel groups on this. 'human' is
 # a teammate replying from the inbox (ADR 0014's CHECK extension, which
@@ -23,7 +36,8 @@ from app.crm.shared.normalize import normalize_email, normalize_phone
 SOURCE_KINDS = ("broadcast", "workflow", "agent", "transactional", "human")
 
 #: The producers of free-form replies inside the customer-service window —
-#: Buddy (agent) and a teammate (human). Only they may make a session send.
+#: Buddy (agent) and a teammate (human). Only they may make a session send;
+#: a workflow's Send step sends templates only.
 REPLY_SOURCE_KINDS = ("agent", "human")
 
 # Purpose roots the gate's caps are set per (design/gate-mechanics.md §3);
@@ -50,9 +64,15 @@ def normalize_address(channel: str, address: str) -> Optional[str]:
     registry does not know is refused outright: the gate would fail closed on
     it at dispatch anyway, and a manifest row that can never send is not
     worth writing.
+
+    A business-scoped id on a phone-kind channel is refused before it is
+    parsed: parsed, it can become a stranger's number. Sending to the id
+    itself is later work.
     """
     kind = get_gate_handle_kind(channel)
     if kind == "phone":
+        if is_business_scoped_id(address):
+            return None
         return normalize_phone(address)
     if kind == "email":
         return normalize_email(address)
@@ -79,6 +99,40 @@ def validate_proposal(source_kind: str, purpose_key: str) -> None:
         )
 
 
+def validate_text_row(
+    channel: str, source_kind: str, purpose_key: str, variables: Dict[str, Any]
+) -> None:
+    """PURE: refuse a text row that could never go out as free text.
+
+    The row's kind is its template: a row with one is a template whatever
+    its variables say (a named parameter may be called "text"), so a row
+    without one must carry its words. Only a reply's producers make one, it
+    is always a 'service' message (D8), and its words must fit the channel's
+    free text."""
+    text = variables.get(TEXT_VARIABLE)
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(
+            f"a row with no template is a text row: its words go in "
+            f"variables[{TEXT_VARIABLE!r}]"
+        )
+    limits = get_conversation_channel_limits(channel)
+    if limits is None:
+        raise ValueError(f"{REASON_CHANNEL_CANNOT_SEND_REPLIES}: {channel!r}")
+    if len(text) > limits.max_text_chars:
+        raise ValueError(
+            f"a text row's words are {len(text)} characters; {channel} takes "
+            f"at most {limits.max_text_chars}"
+        )
+    if source_kind not in REPLY_SOURCE_KINDS:
+        raise ValueError(
+            f"a text row comes from one of {REPLY_SOURCE_KINDS}, not {source_kind!r}"
+        )
+    if purpose_root(purpose_key) != SERVICE_PURPOSE_ROOT:
+        raise ValueError(
+            f"a text row's purpose_key must start with {SERVICE_PURPOSE_ROOT!r}"
+        )
+
+
 async def queue_message(
     *,
     merchant_id: str,
@@ -91,12 +145,32 @@ async def queue_message(
     template_id: Optional[str],
     variables: Dict[str, Any],
     dedupe_key: str,
+    binding_id: Optional[str] = None,
 ) -> Optional[str]:
     """Propose one send. Returns the new row's id, or None when
     dedupe_key already names a row for this merchant — the producer's
     retry was absorbed (T16 col 23), and it should carry on as if it
-    had queued. Raises ValueError on a proposal the vocabulary refuses."""
-    validate_proposal(source_kind, purpose_key)
+    had queued. Raises ValueError on a proposal the vocabulary refuses.
+
+    ``template_id`` None makes a text row (validate_text_row): its words in
+    ``variables["text"]``, any other key stored as given. A customer's text
+    rows go one at a time in (created_at, dedupe_key) order, so a producer
+    queuing several at once gives them keys that sort in send order
+    (zero-padded part numbers: ``turn:<id>:p00``, ``turn:<id>:p01``).
+
+    ``binding_id`` names the number to send from. A text row must name one
+    (Buddy's and the Inbox's name the chat's number): the one-at-a-time hold
+    matches numbers exactly, so a row with none would not hold back, or be
+    held by, one that names the primary. For a template, None is the
+    merchant's primary on the channel, as before. The dispatcher sends from
+    the named number or not at all, and a template only if it is approved
+    on that number's account."""
+    if template_id is None:
+        if binding_id is None:
+            raise ValueError("a text row must name its number: binding_id is required")
+        validate_text_row(channel, source_kind, purpose_key, variables)
+    else:
+        validate_proposal(source_kind, purpose_key)
     sent_to = normalize_address(channel, address)
     if sent_to is None:
         raise ValueError(f"unusable {channel} address")
@@ -111,6 +185,7 @@ async def queue_message(
         template_id,
         variables,
         dedupe_key,
+        binding_id,
     )
 
 

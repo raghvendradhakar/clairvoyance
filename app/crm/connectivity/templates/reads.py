@@ -39,16 +39,19 @@ async def list_templates(
     return await template_accessor.list_templates(merchant_id, channel, status)
 
 
-async def template_status(merchant_id: str, channel: str, name: str) -> TemplateVerdict:
+async def template_status(
+    merchant_id: str, channel: str, name: str, binding_id: Optional[str] = None
+) -> TemplateVerdict:
     """Is this template NAME publishable on this channel — the registry's
     one publish-time read (rollout phase 08, G12), asked of the ACCOUNT the
     route will send from.
 
     A workflow's send node names a template and a channel, never a provider
-    account; the route picks the account at send time — and it always picks
-    the same one: the merchant's primary active pipe on the channel
-    (partial-unique, primary_binding_query) and that pipe's installation.
-    So this is the send door's question asked early, of that one account.
+    account; the route picks the account at send time — the installation of
+    the pipe the row names (``binding_id``), or of the merchant's primary
+    active pipe on the channel when it names none (partial-unique,
+    primary_binding_query). So this is the send door's question asked
+    early, of that one account.
     Not "approved somewhere" (an approval on a second account the route
     never uses passed publish and then blocked every send — the #1080
     review), and not "clean on every account" (a pending copy on a second
@@ -64,12 +67,9 @@ async def template_status(merchant_id: str, channel: str, name: str) -> Template
 
     Verdict-shaped: outreach reads ``publishable`` and quotes ``reason``
     (the clause after the template's name); it never compares a status word
-    across the seam. A send node that names its own pipe
-    (Message.binding_id — nothing sets it today) is the trigger for this
-    read to take that binding instead of the primary: the same lookup, one
-    parameter earlier.
+    across the seam.
     """
-    binding = await binding_accessor.get_binding(merchant_id, channel, None)
+    binding = await binding_accessor.get_binding(merchant_id, channel, binding_id)
     installation = (
         await installation_accessor.get_installation(
             merchant_id, binding.installation_id
@@ -80,7 +80,12 @@ async def template_status(merchant_id: str, channel: str, name: str) -> Template
     if installation is None:
         return TemplateVerdict(
             publishable=False,
-            reason=f"cannot be sent: no active primary {channel} pipe is connected",
+            reason=(
+                f"cannot be sent: the row's {channel} pipe is not an active "
+                "one of this merchant's"
+                if binding_id
+                else f"cannot be sent: no active primary {channel} pipe is connected"
+            ),
         )
     account = installation.external_account_id
     rows = [

@@ -9,7 +9,8 @@ shared drain-loop scaffold (app/crm/shared/worker.py) as the "dispatcher"
 role in app/crm/worker_main.py. This file owns only what a row means.
 
 The gate (messaging/shared/gate.py) is asked before every send, and a refusal
-writes a 'blocked' row.
+writes a 'blocked' row (a probe that ran out of time writes a retryable
+failure instead).
 """
 
 import random
@@ -21,11 +22,16 @@ from app.core.config.static import (
     CRM_DISPATCH_MAX_ATTEMPTS,
     CRM_DISPATCH_RETRY_BASE_SECONDS,
     CRM_DISPATCH_STALE_MINUTES,
+    CRM_DISPATCH_TEXT_ROW_HOLD_SECONDS,
 )
 from app.core.logger import logger
 from app.core.logger.context import set_log_context
 from app.crm.connectivity.db.accessors import message as message_accessor
-from app.crm.connectivity.messaging.shared.gate import gate, mint_send_token
+from app.crm.connectivity.messaging.shared.gate import (
+    build_refusal_outcome,
+    gate,
+    mint_send_token,
+)
 from app.crm.connectivity.messaging.shared.receipts import backfill_early_receipts
 from app.crm.connectivity.schemas.message.shared import QueuedMessage, SendOutcome
 from app.crm.connectivity.send import send
@@ -213,7 +219,9 @@ async def claim_sends(batch: int) -> List[QueuedMessage]:
             f"attempts: {sample_ids(exhausted)}"
         )
 
-    messages = await message_accessor.claim_queued_messages(batch)
+    messages = await message_accessor.claim_queued_messages(
+        batch, CRM_DISPATCH_TEXT_ROW_HOLD_SECONDS
+    )
     _log_queue_lag(messages, batch)
     return messages
 
@@ -268,13 +276,14 @@ async def _dispatch_one(message: QueuedMessage, max_attempts: int) -> None:
     )
     refusal = await gate(message)
     if refusal is not None:
-        # Blocked before the adapter is ever touched — the row records OUR
-        # refusal with its reason, and nothing reaches the provider.
+        # Stopped before the adapter is ever touched — the row records OUR
+        # refusal with its reason (or, for a probe that timed out, a
+        # retryable failure), and nothing reaches the provider.
         # gate_unavailable is louder: it means misconfig (a channel the gate
         # cannot probe), not policy — the one refusal an operator must notice.
         log = logger.error if refusal == REASON_GATE_UNAVAILABLE else logger.warning
-        log(f"message {message.id} blocked by gate — {refusal}")
-        outcome = SendOutcome(status=MESSAGE_BLOCKED, reason=refusal)
+        log(f"message {message.id} stopped by gate — {refusal}")
+        outcome = build_refusal_outcome(refusal)
     else:
         try:
             outcome = await send(mint_send_token(message), message)

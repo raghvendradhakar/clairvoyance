@@ -50,15 +50,22 @@ def insert_message_query(
     template_id: Optional[str],
     variables: Dict[str, Any],
     dedupe_key: str,
+    binding_id: Optional[str] = None,
 ) -> Tuple[str, List[Any]]:
     """One queued row, no verdict (gate-mechanics §1). The dedupe unique
     (merchant_id, dedupe_key) absorbs a producer's retry: conflict = no
-    row returned, and the caller treats that as already queued."""
+    row returned, and the caller treats that as already queued.
+
+    ``binding_id`` is the number the producer chose to send from; the route
+    sends from it or not at all. NULL leaves the choice to the route, which
+    takes the primary and stamps the column when the message leaves (the
+    060 trigger lets a NULL be set once)."""
     query = f"""
         INSERT INTO {MESSAGE_TABLE}
             (merchant_id, customer_id, channel, sent_to_address, source_kind,
-             source_id, purpose_key, template_id, variables, dedupe_key)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+             source_id, purpose_key, template_id, variables, dedupe_key,
+             binding_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::uuid)
         ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
         RETURNING id
     """
@@ -73,10 +80,13 @@ def insert_message_query(
         template_id,
         json.dumps(variables),
         dedupe_key,
+        binding_id,
     ]
 
 
-def claim_queued_messages_query(batch_size: int) -> Tuple[str, List[Any]]:
+def claim_queued_messages_query(
+    batch_size: int, text_row_hold_seconds: int
+) -> Tuple[str, List[Any]]:
     """Take up to ``batch_size`` queued rows for this worker.
 
     SKIP LOCKED steps over rows another worker holds instead of waiting, so
@@ -85,6 +95,22 @@ def claim_queued_messages_query(batch_size: int) -> Tuple[str, List[Any]]:
     attempt increments HERE, not after the send, so a worker killed mid-send
     still spends one — otherwise a message that reliably crashes workers is
     retried forever.
+
+    A text row (no template) waits while an older text row to the same
+    customer at the same address, on the same channel and number
+    (binding_id, which every text row names), is queued or sending: her
+    replies go one at a time and in order, and one on the retry ladder
+    holds back the ones after it. A sending row holds them only while its
+    claim is younger than ``text_row_hold_seconds``: one left 'sending' by
+    a dead pod would otherwise silence her until the stale sweep requeues
+    it (claimed_at is the lease the sweep reads). Only text rows hold one
+    back, so a template waiting on purpose (a deferred marketing message)
+    never stalls a reply; template rows are claimed as always. created_at
+    orders the rows and dedupe_key breaks a tie (rows written in one
+    transaction share a created_at; the key is unique per merchant, so the
+    order is total).
+    customer_id rides beside the address so the per-customer index
+    (merchant_id, customer_id, created_at) serves the probe.
     """
     query = f"""
         UPDATE {MESSAGE_TABLE}
@@ -92,17 +118,34 @@ def claim_queued_messages_query(batch_size: int) -> Tuple[str, List[Any]]:
                claimed_at = now(),
                attempt = attempt + 1
          WHERE id IN (
-               SELECT id
-                 FROM {MESSAGE_TABLE}
-                WHERE status = $3
-                  AND next_attempt_at <= now()
-                ORDER BY next_attempt_at
+               SELECT due.id
+                 FROM {MESSAGE_TABLE} due
+                WHERE due.status = $3
+                  AND due.next_attempt_at <= now()
+                  AND (due.template_id IS NOT NULL OR NOT EXISTS (
+                        SELECT 1
+                          FROM {MESSAGE_TABLE} older
+                         WHERE older.merchant_id = due.merchant_id
+                           AND older.customer_id = due.customer_id
+                           AND older.sent_to_address = due.sent_to_address
+                           AND older.channel = due.channel
+                           AND older.binding_id IS NOT DISTINCT FROM due.binding_id
+                           AND older.template_id IS NULL
+                           AND (older.status = $3 OR (
+                                older.status = $2
+                                AND older.claimed_at
+                                    > now() - make_interval(secs => $4::int)
+                           ))
+                           AND (older.created_at, older.dedupe_key)
+                               < (due.created_at, due.dedupe_key)
+                  ))
+                ORDER BY due.next_attempt_at
                 LIMIT $1
                 FOR UPDATE SKIP LOCKED
          )
         RETURNING {CLAIMED_COLUMNS}
     """
-    return query, [batch_size, MESSAGE_SENDING, MESSAGE_QUEUED]
+    return query, [batch_size, MESSAGE_SENDING, MESSAGE_QUEUED, text_row_hold_seconds]
 
 
 def requeue_stale_claims_query(

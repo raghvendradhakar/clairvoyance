@@ -1059,6 +1059,80 @@ async def test_template_status_with_no_primary_pipe_says_so(monkeypatch) -> None
     )
 
 
+class _NamedPipe:
+    """The route's first read when the step names its number: that binding
+    and nothing else — the primary is never asked."""
+
+    def __init__(self, binding: Optional[ChannelBinding]) -> None:
+        self.binding = binding
+        self.asked: List[Optional[str]] = []
+
+    async def get_binding(
+        self, merchant_id: str, channel: str, binding_id: Optional[str]
+    ) -> Optional[ChannelBinding]:
+        self.asked.append(binding_id)
+        return self.binding if binding_id == "b-2" else None
+
+
+async def test_template_status_asks_the_account_of_the_number_the_step_names(
+    monkeypatch,
+) -> None:
+    """A Send step on a second number sends from that number's account, so
+    a template approved only on the primary's account is refused, and one
+    approved on the second number's is publishable."""
+    second = ChannelBinding(
+        id="b-2",
+        merchant_id="m1",
+        channel="whatsapp",
+        installation_id="inst-2",
+        address="15550002",
+        is_primary=False,
+        status="active",
+    )
+    pipes = _NamedPipe(second)
+    monkeypatch.setattr(template_reads_module, "binding_accessor", pipes)
+    monkeypatch.setattr(
+        template_reads_module,
+        "installation_accessor",
+        FakeInstallationAccessor(
+            ConnectorInstallation(
+                id="inst-2",
+                merchant_id="m1",
+                connector_key="whatsapp",
+                external_account_id="waba-2",
+                status="healthy",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        template_reads_module,
+        "template_accessor",
+        _ByNameAccessor([_registry_row("approved", "en", "waba-1")]),
+    )
+    assert await template_status(
+        "m1", "whatsapp", "cart_recovery_1", "b-2"
+    ) == TemplateVerdict(
+        publishable=False,
+        reason="is not registered on the sending whatsapp account (waba-2)",
+    )
+    monkeypatch.setattr(
+        template_reads_module,
+        "template_accessor",
+        _ByNameAccessor([_registry_row("approved", "en", "waba-2")]),
+    )
+    assert await template_status(
+        "m1", "whatsapp", "cart_recovery_1", "b-2"
+    ) == TemplateVerdict(publishable=True)
+    assert await template_status(
+        "m1", "whatsapp", "cart_recovery_1", "b-9"
+    ) == TemplateVerdict(
+        publishable=False,
+        reason="cannot be sent: the row's whatsapp pipe is not an active one "
+        "of this merchant's",
+    )
+    assert pipes.asked == ["b-2", "b-2", "b-9"]
+
+
 def test_the_publish_check_is_on_the_contract_surface() -> None:
     assert "template_status" in contracts.__all__
     assert "get_registers_templates" in contracts.__all__

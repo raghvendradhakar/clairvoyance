@@ -11,6 +11,18 @@ from typing import Optional
 
 _E164 = re.compile(r"^\+[1-9][0-9]{6,14}$")
 
+# Meta's business-scoped user id ("US.13491208655302741918"): what Meta
+# sends for a WhatsApp user with a username in place of her phone. Its
+# digits are not a phone number, but normalize_phone would make one of a
+# short one ("IN.1234567890" is +911234567890, a stranger).
+_BUSINESS_SCOPED_ID = re.compile(r"^\s*[A-Za-z]{2}\.")
+
+
+def is_business_scoped_id(raw: str) -> bool:
+    """True for an address shaped like Meta's business-scoped user id, which
+    a phone-kind writer or reader refuses before any phone parsing."""
+    return bool(_BUSINESS_SCOPED_ID.match(raw or ""))
+
 
 def normalize_phone(raw: str) -> Optional[str]:
     """Best-effort E.164. Unparseable numbers return None — the handle is

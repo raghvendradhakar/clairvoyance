@@ -14,6 +14,11 @@ from app.crm.connectivity.schemas.connector import (
 )
 from app.crm.connectivity.schemas.template import ApprovedTemplate
 
+#: Where a text row keeps its words: a row with no template and this key is
+#: a text row, which the dispatcher sends as free text. Any other key beside
+#: it is the producer's, stored as given.
+TEXT_VARIABLE = "text"
+
 
 class QueuedMessage(BaseModel):
     """One claimed outbound attempt, as the dispatcher works on it."""

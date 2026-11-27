@@ -1,5 +1,6 @@
-"""Outbound: a message we start — an approved template, proposed now and
-sent by the dispatcher, one message per send.
+"""Outbound: a message proposed now and sent by the dispatcher, one message
+per send — an approved template, or a text row (free text inside the
+customer's window).
 
 Exports nothing (module rules §1: an ``__init__`` is not a re-export hub).
 Importers name the file they mean:

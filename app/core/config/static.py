@@ -660,6 +660,17 @@ CRM_DISPATCH_BATCH = _positive_int("CRM_DISPATCH_BATCH", 20)
 # long a genuinely dead worker's rows wait for rescue.
 CRM_DISPATCH_STALE_MINUTES = _positive_int("CRM_DISPATCH_STALE_MINUTES", 15)
 
+# How long a customer's text row in 'sending' holds back her later text rows
+# on that number (they go one at a time). A pod that dies mid-send leaves
+# its row 'sending' until the stale sweep above, and her chat would go
+# silent that long; past this, the later rows go without it. One send takes
+# at most 2 × CRM_MESSAGE_SEND_TIMEOUT_SECONDS (gate probe and send()). The
+# cost: a row still waiting at the tail of a slow batch can be overtaken by
+# her next one, claimed by another pod.
+CRM_DISPATCH_TEXT_ROW_HOLD_SECONDS = _positive_int(
+    "CRM_DISPATCH_TEXT_ROW_HOLD_SECONDS", 60
+)
+
 # Bounded so one undeliverable message cannot earn a provider rate-limit ban
 # for every other merchant sharing that sender.
 CRM_DISPATCH_MAX_ATTEMPTS = _positive_int("CRM_DISPATCH_MAX_ATTEMPTS", 3)

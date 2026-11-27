@@ -9,6 +9,12 @@ through to a default, because every plausible default (another number,
 another account, another locale) contacts somebody in a way they did not
 agree to.
 
+A text row — no template, its words in ``variables["text"]`` — goes out as
+free text through the adapter's reply face, and the template registry is
+the one step it skips. Every other check applies to it unchanged. A row with
+neither a template nor words goes the way it always has (refused, on a
+channel that registers templates).
+
 The route is assembled here and handed to the adapter whole, which is what
 lets an adapter be tested without a database. Adapters live behind
 providers/ and are imported nowhere else — boundary rule 11 fails CI on any
@@ -45,13 +51,16 @@ from app.crm.connectivity.db.accessors import (
 from app.crm.connectivity.providers import adapter_for
 from app.crm.connectivity.providers.base import ChannelAdapter
 from app.crm.connectivity.schemas.message.shared import (
+    TEXT_VARIABLE,
     QueuedMessage,
     SendOutcome,
     SendRoute,
     SendToken,
 )
+from app.crm.connectivity.schemas.message.whatsapp import TextBody
 from app.crm.connectivity.templates import reads as template_reads
 from app.crm.connectivity.vocabulary.reasons import (
+    REASON_BAD_BODY,
     REASON_GATE_REFUSED,
     REASON_INSTALLATION_UNHEALTHY,
     REASON_NO_ADAPTER,
@@ -100,6 +109,7 @@ async def resolve_send_route(
     channel: str,
     binding_id: Optional[str] = None,
     template_name: Optional[str] = None,
+    is_text_row: bool = False,
 ) -> Union[SendRoute, str]:
     """Find the pipe, the account, the secrets and the approved template — or
     the reason there is none.
@@ -114,6 +124,10 @@ async def resolve_send_route(
     installation's provider account, so it comes after those two — but before
     the vault, because it is a plain read and the vault read is a KMS
     decrypt: the cheapest refusal should never pay for the dearest step.
+
+    ``is_text_row``: a text row names no template, so the registry step is
+    skipped. The pipe, a healthy door and a credential apply to it exactly
+    as to a template.
     """
     binding = await binding_accessor.get_binding(merchant_id, channel, binding_id)
     if binding is None:
@@ -139,7 +153,7 @@ async def resolve_send_route(
     # send names no registry row and must not be refused for lacking one.
     # The registry states the fact; the word for "no" is this door's.
     template = None
-    if get_registers_templates(channel):
+    if not is_text_row and get_registers_templates(channel):
         if not template_name:
             # The adapter refuses this too, but refusing here keeps the
             # reason on the near side of the wire for every such channel.
@@ -169,6 +183,16 @@ async def resolve_send_route(
     )
 
 
+def _get_text_body(message: QueuedMessage) -> Optional[TextBody]:
+    """PURE: a text row's words as the body the reply face sends, or None
+    when they are not words. queue_message refuses such a row, so a None is
+    one written some other way: refused, never guessed at."""
+    text = message.variables.get(TEXT_VARIABLE)
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return TextBody(text=text)
+
+
 async def _resolve_and_deliver(
     adapter: ChannelAdapter, message: QueuedMessage
 ) -> SendOutcome:
@@ -178,11 +202,18 @@ async def _resolve_and_deliver(
     as the provider call: a stalled pool outlives the lease exactly like a
     hung provider — same reassigned row, same double send.
     """
+    text_body: Optional[TextBody] = None
+    if message.template_id is None and TEXT_VARIABLE in message.variables:
+        text_body = _get_text_body(message)
+        if text_body is None:
+            logger.error(f"connectivity: text row {message.id} carries no words")
+            return _refused(REASON_BAD_BODY)
     route = await resolve_send_route(
         message.merchant_id,
         message.channel,
         message.binding_id,
         message.template_id,
+        is_text_row=text_body is not None,
     )
     if not isinstance(route, SendRoute):
         # No route, and the resolver said why. Its reason is the honest one.
@@ -193,8 +224,12 @@ async def _resolve_and_deliver(
         f"connectivity: sending {message.id} via {message.channel} "
         f"to {mask_address(message.sent_to_address, message.channel)} "
         f"from binding {route.binding.id}"
+        + (" as text" if text_body is not None else "")
     )
-    outcome = await adapter.deliver(message, route)
+    if text_body is not None:
+        outcome = await adapter.deliver_reply(message, route, text_body)
+    else:
+        outcome = await adapter.deliver(message, route)
     if outcome.status != "accepted":
         return outcome
     return outcome.model_copy(update={"binding_id": str(route.binding.id)})
