@@ -105,14 +105,15 @@ class SendRoute(BaseModel):
     binding: ChannelBinding
     bundle: CredentialBundle
     # The approved registry row (T23) this send renders — or None on a
-    # channel that does not pre-register templates (channels/registry.py decides
-    # which do). Channel-neutral on purpose: the WhatsApp adapter reads its
+    # channel that does not pre-register templates (channels/registry.py
+    # decides which do), and for a free-form reply, which names no template.
+    # Channel-neutral on purpose: the WhatsApp adapter reads its
     # language, an SMS-DLT adapter will read its provider_template_id, an
     # email adapter reads nothing. The route carries the ROW and each adapter
     # takes the field it needs; a field named for one provider's need would
-    # be the first thing the second adapter has to work around. For a channel
-    # that registers, resolve_send_route refuses before the adapter rather
-    # than passing None.
+    # be the first thing the second adapter has to work around. For a
+    # template send on a channel that registers, resolve_send_route refuses
+    # before the adapter rather than passing None.
     #
     # A real import, not a forward reference: ApprovedTemplate lived further
     # down the same file before the split, so it needed quoting and a

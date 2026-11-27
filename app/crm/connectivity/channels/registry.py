@@ -35,10 +35,10 @@ class ConversationLimits:
     has to fit before it is written, and the window it has to fit inside.
 
     Read by the send door (a body past a limit is refused before the wire)
-    and, through contracts, by whoever COMPOSES a reply (the conversations
-    module, Buddy's reply formatter) so a reply is shaped to fit rather
-    than refused. The limits are the provider's published ones; a reply that
-    exceeds them would be refused by the provider with a code instead.
+    and, through contracts, by whoever COMPOSES a reply (Buddy's reply and
+    the Inbox) so a reply is shaped to fit rather than refused. The limits
+    are the provider's published ones; a reply that exceeds them would be
+    refused by the provider with a code instead.
     """
 
     #: Hours a customer's message keeps the free-form window open. The
@@ -54,9 +54,11 @@ class ConversationLimits:
     max_list_rows: int
     max_list_row_title_chars: int
     max_list_row_description_chars: int
-    #: The body of an interactive message, a header, a footer, the label on
-    #: a list's open button, and an image caption.
+    #: The body of a reply-buttons message, the body of a list message
+    #: (they differ on WhatsApp), a header, a footer, the label on a list's
+    #: open button, and an image caption.
     max_interactive_body_chars: int
+    max_list_body_chars: int
     max_header_chars: int
     max_footer_chars: int
     max_list_button_label_chars: int
@@ -78,16 +80,18 @@ class Channel:
     # carries no template row.
     registers_templates: bool
     # How the channel carries a free-form conversation, or None for a
-    # channel that cannot (a template-only pipe). None refuses every session
-    # send on the channel, and the conversations module offers no inbox for
-    # it — fail closed, the same posture as the gate on an unknown channel.
+    # channel that cannot (a template-only pipe). None refuses every reply
+    # on the channel, so neither Buddy's reply nor the Inbox can answer on it
+    # — fail closed, the same posture as the gate on an unknown channel.
     conversation_limits: Optional[ConversationLimits] = None
 
 
-#: Meta's published Cloud API limits (text 4096; interactive body 1024;
-#: 3 reply buttons of 20 characters; 10 list rows of 24 / 72; header 60;
-#: footer 60; list button 20; image caption 1024) and its 24-hour
-#: customer-service window, reset by every message the customer sends.
+#: Meta's published Cloud API limits (text 4096; reply-buttons body 1024,
+#: 3 buttons of 20 characters; list body 4096, 10 rows of 24 / 72, section
+#: title 24, list button 20; header 60; footer 60; image caption 1024) and
+#: its 24-hour customer-service window, reset by every message the customer
+#: sends. The list's limits are Meta's list-message page:
+#: https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-list-messages
 WHATSAPP_CONVERSATION_LIMITS = ConversationLimits(
     window_hours=24,
     max_text_chars=4096,
@@ -97,6 +101,7 @@ WHATSAPP_CONVERSATION_LIMITS = ConversationLimits(
     max_list_row_title_chars=24,
     max_list_row_description_chars=72,
     max_interactive_body_chars=1024,
+    max_list_body_chars=4096,
     max_header_chars=60,
     max_footer_chars=60,
     max_list_button_label_chars=20,

@@ -61,6 +61,14 @@ REASON_PROVIDER_REJECTED = "provider_rejected"
 REASON_SUPPRESSED = "suppressed"
 REASON_GATE_UNAVAILABLE = "gate_unavailable"
 
+# --- free-form replies — inside the customer-service window ---
+# The channel carries no free-form reply (its adapter has no reply face, or
+# channels/registry.py gives it no conversation): terminal, nothing was posted.
+REASON_CHANNEL_CANNOT_SEND_REPLIES = "channel_cannot_send_replies"
+# The reply does not fit the channel (too many buttons, a title past the
+# provider's limit): refused before the wire rather than by the provider.
+REASON_BAD_BODY = "message_body_invalid"
+
 
 # --- what a provider's error code MEANS, for the reader ----------------------
 #
