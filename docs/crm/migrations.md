@@ -81,8 +81,8 @@ Rules the template encodes:
   append-only trail behind the token, inserted by the statement that moves
   the run and never updated, read by no one on the hot path, cascade-deleted
   with its run; conversations → `crm_conversation_session`,
-  `crm_conversation_message` (086, ADR 0014; a handoff is columns on the
-  thread, not a table)).
+  `crm_conversation_message` (087, ADR 0014; dropped by 090, now that the
+  inbox keeps WhatsApp chats in Buddy's chat tables)).
 - Append-only tables (crm_consent_event) additionally REVOKE UPDATE,
   DELETE and add the refusal trigger in the same migration.
 - Partitioned tables (crm_event_raw, crm_message, crm_decision_log)

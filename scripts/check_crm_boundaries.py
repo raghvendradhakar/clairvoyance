@@ -72,6 +72,7 @@ TABLE_OWNERS = {
     "crm_connector_installation": "connectivity",
     "crm_channel_binding": "connectivity",
     "crm_channel_template": "connectivity",
+    # Dropped by 090, but rule 6 still reads 087's CREATE TABLE.
     "crm_conversation_session": "conversations",
     "crm_conversation_message": "conversations",
 }
