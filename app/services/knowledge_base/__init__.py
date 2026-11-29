@@ -10,6 +10,7 @@ from app.services.knowledge_base.retrieval import (
     get_full_kb_text,
     get_kb_token_count,
     retrieve,
+    warm_query_embedding,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "kick_ingestion",
     "process_pending_documents",
     "retrieve",
+    "warm_query_embedding",
 ]

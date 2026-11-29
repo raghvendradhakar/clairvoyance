@@ -933,6 +933,17 @@ async def KB_AZURE_OPENAI_API_KEY() -> str:
     return await get_config("KB_AZURE_OPENAI_API_KEY", "", str)
 
 
+async def KB_BEDROCK_API_KEY() -> str:
+    """Optional Bedrock API key for ``aws_bedrock`` embeddings; empty = the
+    pod's AWS credential chain (workload identity / OIDC)."""
+    return await get_config("KB_BEDROCK_API_KEY", "", str)
+
+
+async def KB_BEDROCK_REGION() -> str:
+    """AWS region of the ``aws_bedrock`` embedding endpoint."""
+    return await get_config("KB_BEDROCK_REGION", "ap-south-1", str)
+
+
 async def KB_INGEST_BATCH_SIZE() -> int:
     """Max documents the ingestion worker claims per tick/kick."""
     return await get_config("KB_INGEST_BATCH_SIZE", 5, int)

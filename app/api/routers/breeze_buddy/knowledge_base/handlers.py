@@ -45,6 +45,7 @@ from app.schemas.breeze_buddy.knowledge_base import (
     QueryKnowledgeBaseResponse,
     UpdateKnowledgeBaseRequest,
 )
+from app.services.embeddings import get_embedding_provider
 from app.services.gcp.storage.storage import GCSStorage
 from app.services.knowledge_base import kick_ingestion, retrieve
 from app.services.knowledge_base.ingestion import bump_kb_version
@@ -106,22 +107,27 @@ async def create_kb_handler(
     Write-gated by ``require_kb_write_access`` at the route (a merchant user
     may only create a KB for a merchant they own).
     Duplicate (reseller, merchant, name) maps to 409 via the typed
-    unique-violation catch; embedding config defaults to OpenAI 768-dim
-    and is frozen after creation.
+    unique-violation catch; embedding config defaults to Bedrock Titan V2
+    768-dim and is frozen after creation (unsupported config -> 400).
     """
     logger.info(
         f"User {current_user.username} creating knowledge base '{request.name}' "
         f"for reseller {request.reseller_id}"
     )
+    embedding_config = request.embedding_config or EmbeddingConfig()
+    try:
+        get_embedding_provider(embedding_config)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
     try:
         kb = await create_knowledge_base(
             reseller_id=request.reseller_id,
             merchant_id=request.merchant_id,
             name=request.name,
             description=request.description,
-            embedding_config=(
-                request.embedding_config or EmbeddingConfig()
-            ).model_dump(),
+            embedding_config=embedding_config.model_dump(),
             settings=request.settings or {},
         )
     except asyncpg.UniqueViolationError as e:

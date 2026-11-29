@@ -268,6 +268,10 @@ def setup_logging_interception():
     for noisy in ("h2", "hpack", "hyperframe", "httpcore", "httpx", "openai"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    # botocore DEBUG logs request Authorization headers (Bedrock API keys).
+    for sdk in ("botocore", "aiobotocore", "boto3"):
+        logging.getLogger(sdk).setLevel(logging.INFO)
+
 
 # Initial logger configuration
 _setup_logger_sinks(include_session_id=False)

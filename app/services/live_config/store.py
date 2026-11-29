@@ -9,6 +9,7 @@ Redis-based feature flag storage:
 """
 
 import json
+import re
 from typing import Any, Dict, Optional
 
 import aiohttp
@@ -27,6 +28,18 @@ from app.services.redis.client import get_redis_service
 
 # Constants
 FEATURE_FLAGS_KEY = "devcycle:flags"
+
+# Config keys holding credentials: get_config never logs their values.
+_SECRET_KEY_RE = re.compile(
+    r"(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|CREDENTIALS?)(?:_|$)", re.IGNORECASE
+)
+
+
+def _loggable(key: str, value: Any) -> Any:
+    if value not in (None, "") and _SECRET_KEY_RE.search(key):
+        return "<redacted>"
+    return value
+
 
 # Init state
 _INITIALIZED = False
@@ -121,7 +134,6 @@ async def fetch_and_update_feature_flags() -> bool:
 
         # Load existing from Redis
         old_flags = await _get_all_flags_from_redis()
-        logger.info(f"Old flags from Redis: {old_flags}")
         logger.debug(
             f"Loaded {len(old_flags)} existing flags from Redis: {list(old_flags.keys())}"
         )
@@ -223,7 +235,8 @@ async def get_config(key: str, default_value: Any, return_type: type = str) -> A
                 converted = convert_type(val, return_type)
                 if converted is not None:
                     logger.debug(
-                        f"get_config({key}): Retrieved from Redis -> {converted}"
+                        f"get_config({key}): Retrieved from Redis -> "
+                        f"{_loggable(key, converted)}"
                     )
                     return converted
             else:
@@ -237,10 +250,15 @@ async def get_config(key: str, default_value: Any, return_type: type = str) -> A
 
     env_val = get_env_value(key, return_type)
     if env_val is not None:
-        logger.debug(f"get_config({key}): Retrieved from environment -> {env_val}")
+        logger.debug(
+            f"get_config({key}): Retrieved from environment -> "
+            f"{_loggable(key, env_val)}"
+        )
         return env_val
 
-    logger.debug(f"get_config({key}): Using default value -> {default_value}")
+    logger.debug(
+        f"get_config({key}): Using default value -> {_loggable(key, default_value)}"
+    )
     return default_value
 
 

@@ -21,6 +21,7 @@ p95 retrieval drift (HNSW outgrowing RAM), or vernacular keyword quality
 needing real language analyzers.
 """
 
+import asyncio
 import hashlib
 import json
 import time
@@ -73,13 +74,19 @@ def _versioned_key(prefix: str, kb_ids: List[str], versions: List[str]) -> str:
 
 
 async def _resolve_embedding_config(kb_ids: List[str]) -> EmbeddingConfig:
-    """Query embedding uses the first KB's provider. Cross-provider KB
-    attachment is unsupported (vectors aren't comparable across providers);
-    template validation enforces this at attach time."""
-    kb = await get_knowledge_base_by_id(kb_ids[0])
-    if kb is None:
-        raise ValueError(f"Knowledge base {kb_ids[0]} not found")
-    return kb.embedding_config
+    """The embedding config the attached KBs share. Vectors aren't comparable
+    across models, so a mixed set raises (callers fail open). Deleted KBs are
+    skipped: they have no chunks to search."""
+    found = await asyncio.gather(*(get_knowledge_base_by_id(i) for i in kb_ids))
+    kbs = [kb for kb in found if kb is not None]
+    if not kbs:
+        raise ValueError(f"Knowledge base not found among {kb_ids}")
+    # A list, not a set: braces in an exception message break loguru's
+    # ``logger.error(f"...{e}", exc_info=True)`` in the fail-open handlers.
+    models = sorted({kb.embedding_config.model for kb in kbs})
+    if len(models) > 1:
+        raise ValueError(f"Attached KBs use different embedding models: {models}")
+    return kbs[0].embedding_config
 
 
 async def _embed_query(query: str, config: EmbeddingConfig) -> List[float]:
@@ -94,6 +101,16 @@ async def _embed_query(query: str, config: EmbeddingConfig) -> List[float]:
         [_normalize_query(query)], input_type="query"
     )
     return vectors[0]
+
+
+async def warm_query_embedding(kb_ids: List[str]) -> None:
+    """Embed a throwaway query at call start so the first real one skips
+    client setup, the credential exchange and TLS (a voice call is often a
+    fresh process). Never raises."""
+    try:
+        await _embed_query("warm", await _resolve_embedding_config(kb_ids))
+    except Exception as e:
+        logger.warning(f"KB query-embedding warm-up failed: {e}")
 
 
 async def retrieve(

@@ -1,6 +1,6 @@
 """
-Azure OpenAI embeddings provider — the platform default (EmbeddingConfig
-defaults here; other providers are explicit opt-in per KB).
+Azure OpenAI embeddings provider — LEGACY (KBs created before the move to
+Bedrock, now the EmbeddingConfig default).
 
 Same wire format as the OpenAI provider but served from an in-region Azure
 deployment, which is what keeps query-embedding traffic inside the voice

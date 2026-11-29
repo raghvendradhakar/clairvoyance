@@ -147,6 +147,7 @@ from app.database.accessor.breeze_buddy.lead_call_tracker import (
 from app.database.accessor.breeze_buddy.template import get_template_by_id
 from app.schemas import CallProvider
 from app.schemas.breeze_buddy.core import ExecutionMode, LeadCallTracker
+from app.services.knowledge_base import warm_query_embedding
 
 DEFAULT_OUTCOME = "BUSY"
 TTS_SPEAK_MAX_CHARS = 2000
@@ -224,6 +225,7 @@ class Agent:
         self.kb_runtime: Any = None  # Optional[ResolvedKbRuntime]
         self._kb_processor: Any = None  # Optional[KnowledgeRetrievalProcessor]
         self._kb_text_task: Optional[asyncio.Task] = None
+        self._kb_warm_task: Optional[asyncio.Task] = None
 
         # RTVI processor for daily mode real-time events
         self._rtvi_processor: Any = None
@@ -1467,6 +1469,11 @@ class Agent:
         if not is_stream:
             self.kb_runtime = await resolve_kb_runtime(self.configurations)
         if self.kb_runtime:
+            if self.kb_runtime.mode in ("auto_retrieve", "tool"):
+                # Ready the query-embedding path before the first turn.
+                self._kb_warm_task = asyncio.create_task(
+                    warm_query_embedding(self.kb_runtime.config.knowledge_base_ids)
+                )
             if self.kb_runtime.mode == "auto_retrieve" and not is_realtime_llm:
                 self._kb_processor = KnowledgeRetrievalProcessor(self.kb_runtime.config)
                 logger.info("KB auto_retrieve enabled for this call")

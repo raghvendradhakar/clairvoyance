@@ -17,14 +17,15 @@ from app.services.embeddings.base import (
     EmbeddingProvider,
     truncate_and_normalize,
 )
+from app.services.embeddings.bedrock_provider import BedrockEmbeddingProvider
 from app.services.embeddings.openai_provider import OpenAIEmbeddingProvider
 
 _PROVIDER_REGISTRY: Dict[str, Callable[[str], EmbeddingProvider]] = {
     "openai": lambda model: OpenAIEmbeddingProvider(model=model),
-    # DEFAULT (EmbeddingConfig defaults here): in-region Azure deployment of
-    # the same models; ``model`` is the Azure deployment name. See the
-    # provider module for the latency rationale.
+    # LEGACY: KBs created before the move to Bedrock.
     "azure_openai": lambda model: AzureOpenAIEmbeddingProvider(model=model),
+    # DEFAULT (EmbeddingConfig defaults here); ``model`` is the Bedrock id.
+    "aws_bedrock": lambda model: BedrockEmbeddingProvider(model=model),
 }
 
 # Instances are stateless besides the shared HTTP session; cache per
