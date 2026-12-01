@@ -60,7 +60,8 @@ _VARIANT_NORMALIZERS: List[Tuple[str, VariantNormalizerFn]] = []
 _DESCRIPTION_REPAIRS: List[Tuple[str, DescriptionRepairFn]] = []
 
 
-def _in_scope(connector: str) -> bool:
+def connector_in_scope(connector: str) -> bool:
+    """True unless the template names connectors and ``connector`` is not one."""
     allowed = active_connectors()
     return not allowed or connector in allowed
 
@@ -120,7 +121,7 @@ def normalize_variants(well_formed: List[Dict[str, Any]]) -> List[Dict[str, Any]
     """First in-scope connector with an opinion wins; otherwise the list is
     projected as UCP delivered it."""
     for connector, fn in _VARIANT_NORMALIZERS:
-        if not _in_scope(connector):
+        if not connector_in_scope(connector):
             continue
         try:
             normalized = fn(well_formed)
@@ -135,7 +136,7 @@ def normalize_variants(well_formed: List[Dict[str, Any]]) -> List[Dict[str, Any]
 def repair_description(text: str) -> str:
     """Apply every in-scope repair in order; each may decline (None)."""
     for connector, fn in _DESCRIPTION_REPAIRS:
-        if not _in_scope(connector):
+        if not connector_in_scope(connector):
             continue
         try:
             repaired = fn(text)
@@ -148,6 +149,7 @@ def repair_description(text: str) -> str:
 
 
 __all__ = [
+    "connector_in_scope",
     "MediaResolverFn",
     "VariantNormalizerFn",
     "DescriptionRepairFn",

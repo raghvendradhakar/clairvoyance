@@ -152,13 +152,21 @@ class CycleLoopMixin:
         # functionCall part that lacks its thought_signature.
         cycle_context_messages: List[LLMSpecificMessage] = []
         skip_force_once = False
+        # A plan the enforcer does not arm (one step) that the model then
+        # typed instead of calling: the next cycle is forced to its tool,
+        # once per turn, with that cycle's opener carried along as narration.
+        force_plan_step: Optional[str] = None
+        plan_step_retried = False
+        carried_text: List[str] = []
         # Set when the forced-final chips path persists the turn's prose row
         # EARLY (before the chips cycle) — the after-loop turn_end reuses it
         # as the metrics anchor when no later row is written.
         early_final_idx: Optional[int] = None
         for cycle in range(1, _MAX_TOOL_CYCLES + 1):
             tool_calls: List[FunctionCallFromLLM] = []
-            turn_text: List[str] = []
+            turn_text: List[str] = carried_text
+            carried_text = []
+            cycle_plan: Optional[List[str]] = None
             turn_ui_ops = []
             cycle_context_messages = []
             finish_reason: Optional[str] = None
@@ -184,6 +192,9 @@ class CycleLoopMixin:
             self._in_chips_cycle = False
             if skip_force_once:
                 skip_force_once = False
+            elif force_plan_step:
+                allowed = [force_plan_step]
+                force_plan_step = None
             elif self._plan_enforcement and self._plan_enforcer.constraining:
                 allowed = self._plan_enforcer.allowed_names(REVISE_PLAN_TOOL_NAME)
             elif self._need_render_ui_think and self._render_ui_enabled:
@@ -232,6 +243,7 @@ class CycleLoopMixin:
                     # the widget's skeleton lines.
                     text, plans = self._plan_extractor.feed(text)
                     for plan in plans:
+                        cycle_plan = plan
                         yield self._plan_sse(plan)
                         if self._plan_enforcement:
                             # Harness-held plan state (RFC-002 Decision 4):
@@ -349,7 +361,21 @@ class CycleLoopMixin:
             # render_ui / revise_plan don't count: they present or re-plan,
             # they never fetch, and the normal shape of a reply is prose +
             # a render_ui in one cycle.
-            cycle_answers = not any(
+            # A one-step plan the model then typed instead of calling (live
+            # 2026-11-30: `<plan>["search_catalog"]</plan>` followed by
+            # `operator:default_api:search_catalog{…}` as text, and no call).
+            # The enforcer arms only plans of 2+ steps, so without this the
+            # opener ends the turn as the "answer" and the search never runs.
+            plan_step_retry = bool(
+                self._plan_enforcement
+                and cycle_plan
+                and not tool_calls
+                and not plan_step_retried
+                and not self._plan_enforcer.constraining
+                and cycle_plan[0] not in _HARNESS_TOOLS
+                and cycle_plan[0] in self._plan_known_tools
+            )
+            cycle_answers = not plan_step_retry and not any(
                 call.function_name not in _HARNESS_TOOLS for call in tool_calls
             )
             # Narration belongs to the gate row this cycle is about to
@@ -444,6 +470,21 @@ class CycleLoopMixin:
                         f"ChatAgent {self.session_id}: plan armed with no "
                         f"call this cycle; continuing into enforced cycle "
                         f"{cycle + 1}"
+                    )
+                    continue
+                if plan_step_retry and cycle_plan:
+                    # Same recovery for a plan the enforcer does not arm:
+                    # one cycle forced to the planned tool (mode=ANY), the
+                    # opener carried into it so its gate row saves it as
+                    # narration. Bounded: once per turn, and a forced cycle
+                    # that still makes no call takes the MALFORMED fallback.
+                    plan_step_retried = True
+                    force_plan_step = cycle_plan[0]
+                    carried_text = turn_text
+                    logger.warning(
+                        f"ChatAgent {self.session_id}: one-step plan "
+                        f"{cycle_plan[0]!r} with no call this cycle; forcing "
+                        f"it in cycle {cycle + 1}"
                     )
                     continue
                 if (

@@ -215,3 +215,248 @@ async def test_second_declaration_is_plan_updated(monkeypatch):
     names = [ev.event for ev in events]
     assert names.count("plan_started") == 1
     assert names.count("plan_updated") == 1
+
+
+# ---------------------------------------------------------------------------
+# One-step plans under plan_enforcement (live 2026-11-30, esthreall)
+# ---------------------------------------------------------------------------
+
+
+def test_extractor_drop_after_plan_hides_prose_after_any_plan():
+    ex = PlanExtractor(drop_after_plan=True)
+    v1, p1 = ex.feed('Let me find those tees for you.\n<plan>["search_catalog"]</plan>')
+    v2, _ = ex.feed("\n purchases.")
+    assert v1 + v2 == "Let me find those tees for you.\n"
+    assert p1 == [["search_catalog"]]
+    assert ex.flush() == ""
+    # flush() ends the cycle: the next cycle's prose streams again.
+    v3, _ = ex.feed("Here are the tees.")
+    assert v3 == "Here are the tees."
+
+
+def _enforced_agent() -> ChatAgent:
+    agent = _make_agent()
+    agent._plan_enforcement = True
+    agent._plan_extractor.drop_after_plan = True
+    return agent
+
+
+def _prep_with(*names: str) -> _PreparedTools:
+    from pipecat_flows import FlowsFunctionSchema
+
+    funcs = [
+        FlowsFunctionSchema(name=n, description="", properties={}, required=[])
+        for n in names
+    ]
+    return _PreparedTools(
+        flow_config={}, global_funcs=funcs, tool_retention=None, tool_projection=None
+    )
+
+
+def _patch_stream_recording(monkeypatch, cycles: List[List[tuple]]) -> List[Any]:
+    allowed_seen: List[Any] = []
+    calls = {"n": 0}
+
+    async def _stream(_llm, _context, **kwargs):
+        allowed_seen.append(kwargs.get("allowed_function_names"))
+        script = cycles[calls["n"]]
+        calls["n"] += 1
+        for event in script:
+            yield event
+
+    monkeypatch.setattr(llm_driver, "stream", _stream)
+    return allowed_seen
+
+
+async def test_one_step_plan_typed_instead_of_called_forces_the_planned_tool(
+    monkeypatch,
+):
+    # The exact prod reply (session d196dacf): opener, a one-step plan, then
+    # the call written as TEXT and no real call.
+    typed = (
+        'Let me find that for you.\n<plan>["search_catalog"]</plan>\n'
+        "operator:default_api:search_catalog{catalog:{query:Her | Contrast "
+        "Stitch Shirt}}"
+    )
+    allowed_seen = _patch_stream_recording(
+        monkeypatch,
+        [
+            [("text", typed)],
+            [("tool_call", _tool_call("search_catalog", "fc-1"))],
+            [("text", "Here it is.")],
+        ],
+    )
+    _patch_db(monkeypatch)
+    _patch_dispatch(monkeypatch, {"products": []})
+    agent = _enforced_agent()
+    context = LLMContext(messages=[{"role": "user", "content": "Her shirt"}])
+    events = [
+        ev
+        async for ev in agent._cycle_loop(
+            context, dict(_NODE), _prep_with("search_catalog")
+        )
+    ]
+
+    tokens = "".join(ev.data["delta"] for ev in events if ev.event == "assistant_token")
+    assert "Let me find that for you." in tokens
+    assert "default_api" not in tokens
+    # Cycle 2 is forced to the planned tool; the real search then runs.
+    assert allowed_seen == [None, ["search_catalog"], None]
+    assert any(ev.event == "step_started" for ev in events)
+    assert "Here it is." in tokens
+
+
+async def test_one_step_plan_with_a_real_call_hides_stray_text_and_forces_nothing(
+    monkeypatch,
+):
+    # The exact prod reply (session 939a53d1): the stray " purchases." sat
+    # after a one-step plan, and the real search ran in the same cycle.
+    allowed_seen = _patch_stream_recording(
+        monkeypatch,
+        [
+            [
+                (
+                    "text",
+                    'Let me find those tees for you.\n<plan>["search_catalog"]'
+                    "</plan>\n purchases.",
+                ),
+                ("tool_call", _tool_call("search_catalog", "fc-1")),
+            ],
+            [("text", "Here are our tees.")],
+        ],
+    )
+    _patch_db(monkeypatch)
+    _patch_dispatch(monkeypatch, {"products": []})
+    agent = _enforced_agent()
+    context = LLMContext(messages=[{"role": "user", "content": "tees"}])
+    events = [
+        ev
+        async for ev in agent._cycle_loop(
+            context, dict(_NODE), _prep_with("search_catalog")
+        )
+    ]
+
+    tokens = "".join(ev.data["delta"] for ev in events if ev.event == "assistant_token")
+    assert "Let me find those tees for you." in tokens
+    assert "purchases" not in tokens
+    assert allowed_seen == [None, None]
+
+
+async def test_typed_plan_step_is_forced_at_most_once_per_turn(monkeypatch):
+    typed = 'On it.\n<plan>["search_catalog"]</plan>\nsearch_catalog{query:x}'
+    allowed_seen = _patch_stream_recording(
+        monkeypatch,
+        [
+            [("text", typed)],
+            # The forced cycle makes the call; the model then types again.
+            [("tool_call", _tool_call("search_catalog", "fc-1"))],
+            [("text", typed)],
+            [("text", "Sorry, here is what I found.")],
+        ],
+    )
+    _patch_db(monkeypatch)
+    _patch_dispatch(monkeypatch, {"products": []})
+    agent = _enforced_agent()
+    context = LLMContext(messages=[{"role": "user", "content": "x"}])
+    _ = [
+        ev
+        async for ev in agent._cycle_loop(
+            context, dict(_NODE), _prep_with("search_catalog")
+        )
+    ]
+    assert allowed_seen.count(["search_catalog"]) == 1
+
+
+async def test_forced_plan_step_that_still_makes_no_call_ends_bounded(monkeypatch):
+    # The forced cycle returns no call (Gemini MALFORMED_FUNCTION_CALL): the
+    # existing fallback retries once unforced, then the turn ends. No loop.
+    typed = 'Let me check.\n<plan>["search_catalog"]</plan>\nsearch_catalog{q:x}'
+    allowed_seen = _patch_stream_recording(
+        monkeypatch,
+        [
+            [("text", typed)],
+            [("finish_reason", "MALFORMED_FUNCTION_CALL")],
+            [("text", "I could not reach the catalog just now.")],
+        ],
+    )
+    _patch_db(monkeypatch)
+    _patch_dispatch(monkeypatch, {"products": []})
+    agent = _enforced_agent()
+    context = LLMContext(messages=[{"role": "user", "content": "x"}])
+    events = [
+        ev
+        async for ev in agent._cycle_loop(
+            context, dict(_NODE), _prep_with("search_catalog")
+        )
+    ]
+    tokens = "".join(ev.data["delta"] for ev in events if ev.event == "assistant_token")
+    assert allowed_seen == [None, ["search_catalog"], None]
+    assert "search_catalog{" not in tokens
+    assert "could not reach the catalog" in tokens
+
+
+async def test_plan_naming_an_unknown_tool_forces_nothing(monkeypatch):
+    allowed_seen = _patch_stream_recording(
+        monkeypatch,
+        [[("text", 'On it.\n<plan>["no_such_tool"]</plan>\nno_such_tool{}')]],
+    )
+    _patch_db(monkeypatch)
+    _patch_dispatch(monkeypatch, {"ok": True})
+    agent = _enforced_agent()
+    context = LLMContext(messages=[{"role": "user", "content": "x"}])
+    events = [
+        ev
+        async for ev in agent._cycle_loop(
+            context, dict(_NODE), _prep_with("search_catalog")
+        )
+    ]
+    tokens = "".join(ev.data["delta"] for ev in events if ev.event == "assistant_token")
+    assert allowed_seen == [None]
+    assert "no_such_tool" not in tokens
+
+
+async def test_opener_before_a_typed_plan_step_is_saved_as_narration(monkeypatch):
+    typed = (
+        'Let me find that for you.\n<plan>["search_catalog"]</plan>\n'
+        "operator:default_api:search_catalog{catalog:{query:x}}"
+    )
+    _patch_stream_recording(
+        monkeypatch,
+        [
+            [("text", typed)],
+            [("tool_call", _tool_call("search_catalog", "fc-1"))],
+            [("text", "Here it is.")],
+        ],
+    )
+    rows: List[Dict[str, Any]] = []
+
+    async def _capture(**kwargs):
+        rows.append(kwargs)
+        return None
+
+    async def _noop(**_kwargs):
+        return None
+
+    _patch_agent_attr(monkeypatch, "insert_chat_message", _capture)
+    _patch_agent_attr(monkeypatch, "update_chat_session_after_turn", _noop)
+    _patch_agent_attr(monkeypatch, "upsert_agent_session_state_merge", _noop)
+    _patch_dispatch(monkeypatch, {"products": []})
+    agent = _enforced_agent()
+    context = LLMContext(messages=[{"role": "user", "content": "x"}])
+    _ = [
+        ev
+        async for ev in agent._cycle_loop(
+            context, dict(_NODE), _prep_with("search_catalog")
+        )
+    ]
+    saved = [b for r in rows for b in (r.get("content_blocks") or [])]
+    gate = next(
+        r
+        for r in rows
+        if any(b.get("type") == "tool_use" for b in r.get("content_blocks") or [])
+    )
+    gate_text = [b for b in gate["content_blocks"] if b.get("type") == "text"]
+    # Saved once, in front of the real search, as a visible bubble.
+    assert gate_text and gate_text[0]["text"] == "Let me find that for you."
+    assert gate_text[0].get("visibility") != "internal"
+    assert not any("default_api" in (b.get("text") or "") for b in saved)

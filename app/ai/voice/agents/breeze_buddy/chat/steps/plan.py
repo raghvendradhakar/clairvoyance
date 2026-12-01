@@ -39,9 +39,15 @@ class PlanExtractor:
     it never reaches the user).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, drop_after_plan: bool = False) -> None:
         self._carry = ""
         self._in_block = False
+        # Plan-enforcement templates tell the model that prose after the
+        # marker never reaches the shopper. With this on, a parsed plan of
+        # ANY length (one step included) closes the rest of the cycle's
+        # prose until ``flush()``; the enforcer only arms plans of 2+.
+        self.drop_after_plan = drop_after_plan
+        self._after_plan = False
 
     def feed(self, chunk: str) -> Tuple[str, List[List[str]]]:
         text = self._carry + chunk
@@ -69,16 +75,19 @@ class PlanExtractor:
                 plan = _parse_plan(body)
                 if plan is not None:
                     plans.append(plan)
+                    self._after_plan = self.drop_after_plan
                 continue
 
             open_at = text.find(_OPEN)
             if open_at == -1:
                 keep, held = _split_partial_marker(text, (_OPEN,))
-                visible.append(keep)
+                if not self._after_plan:
+                    visible.append(keep)
                 self._carry = held
                 text = ""
                 continue
-            visible.append(text[:open_at])
+            if not self._after_plan:
+                visible.append(text[:open_at])
             text = text[open_at + len(_OPEN) :]
             self._in_block = True
 
@@ -87,12 +96,13 @@ class PlanExtractor:
     def flush(self) -> str:
         """End of stream: release held prose. An unterminated open block's
         body is dropped (it was never valid output)."""
+        after_plan, self._after_plan = self._after_plan, False
         if self._in_block:
             self._in_block = False
             self._carry = ""
             return ""
         carry, self._carry = self._carry, ""
-        return carry
+        return "" if after_plan else carry
 
 
 def _split_partial_marker(text: str, markers: Tuple[str, ...]) -> Tuple[str, str]:

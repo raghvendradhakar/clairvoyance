@@ -320,6 +320,7 @@ class ChatAgent(
             getattr(render_ui_cfg, "trusted_link_urls", None) or []
         )
         self._plan_enforcement = bool(getattr(configurations, "plan_enforcement", None))
+        self._plan_extractor.drop_after_plan = self._plan_enforcement
         self._plan_enforcer = PlanEnforcer()
         self._plan_known_tools: Set[str] = set()
         # Handler → cycle-loop hand-off (tool handlers cannot yield SSE):

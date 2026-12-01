@@ -39,6 +39,7 @@ from app.ai.voice.agents.breeze_buddy.chat.steps.verification import (
 from app.ai.voice.agents.breeze_buddy.chat.tools.annotations import is_read_only
 from app.ai.voice.agents.breeze_buddy.chat.tools.result_annotators import (
     run_result_annotators,
+    run_result_enrichers,
 )
 from app.ai.voice.agents.breeze_buddy.chat.tools.result_normalizer import normalize
 from app.ai.voice.agents.breeze_buddy.chat.ui.binding import (
@@ -266,25 +267,35 @@ class ToolDispatchMixin:
 
         # transition_handler returns (result, next_node). Global / HTTP
         # functions return the response payload directly. Registered result
+        # enrichers (async, may read one more of the session's tools) then
         # annotators (RFC-003 baseline: matched_via / matched_variant on
-        # search results) run over the normalized payload — additive keys
-        # only, before verification / binding store / LLM context.
+        # search results) run over the normalized payload, before
+        # verification / binding store / LLM context.
+        transition: Optional[Dict[str, Any]] = None
         if (
             isinstance(raw, tuple)
             and len(raw) == 2
             and (raw[1] is None or isinstance(raw[1], dict))
         ):
-            normalized = normalize(call.function_name, raw[0])
-            return (
-                run_result_annotators(
-                    call.function_name,
-                    args_for_handler,
-                    normalized,
-                    self._flavor_scope,
-                ),
-                raw[1],
+            raw, transition = raw
+
+        async def call_tool(role_or_name: str, tool_args: Dict[str, Any]) -> Any:
+            name = self._flavor_scope.tool_for(role_or_name)
+            handler: Any = next(
+                (fn.handler for fn in candidates if fn.name == name), None
             )
-        normalized = normalize(call.function_name, raw)
+            if handler is None:
+                raise LookupError(f"no tool bound for {role_or_name!r}")
+            out = await handler(tool_args, None)
+            return normalize(name, out[0] if isinstance(out, tuple) else out)
+
+        normalized = await run_result_enrichers(
+            call.function_name,
+            args_for_handler,
+            normalize(call.function_name, raw),
+            call_tool,
+            self._flavor_scope,
+        )
         return (
             run_result_annotators(
                 call.function_name,
@@ -292,7 +303,7 @@ class ToolDispatchMixin:
                 normalized,
                 self._flavor_scope,
             ),
-            None,
+            transition,
         )
 
     def _verify_result(
